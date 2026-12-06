@@ -1,9 +1,12 @@
 # 🎬 Go Video Kit
 
+[![CI](https://github.com/shouni/go-video-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/shouni/go-video-kit/actions/workflows/ci.yml)
 [![Status](https://img.shields.io/badge/Status-In%20Development-orange)](#)
 [![Language](https://img.shields.io/badge/Language-Go-blue)](https://go.dev/)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/shouni/go-video-kit)](https://go.dev/)
+[![GitHub tag (latest by date)](https://img.shields.io/github/v/tag/shouni/go-video-kit)](https://github.com/shouni/go-video-kit/tags)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Go Reference](https://pkg.go.dev/badge/github.com/shouni/go-video-kit.svg)](https://pkg.go.dev/github.com/shouni/go-video-kit)
 
 English | [日本語](README.ja.md)
 
