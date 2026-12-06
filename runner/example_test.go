@@ -30,7 +30,7 @@ func Example() {
 		{ID: "c1", Prompt: "A quiet street at dawn, slow dolly forward", DurationSeconds: 5},
 		{ID: "c2", Prompt: "The camera rises above the rooftops", DurationSeconds: 5, Chain: cut.ChainExtend},
 	}
-	plan, err = r.Run(ctx, plan, func(_ context.Context, cuts []cut.Cut, _ int) error {
+	plan, err = r.Run(ctx, plan, func(_ context.Context, _ []cut.Cut, _ int) error {
 		return nil // save cuts here: a cut with a VideoURI is skipped on the next run
 	})
 	if err != nil {

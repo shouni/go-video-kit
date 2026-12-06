@@ -160,6 +160,25 @@ func TestRequestBodyRunsInTheBackgroundAndWritesToCloudStorage(t *testing.T) {
 	assert.Equal(t, "image/png", input[2].(map[string]any)["mime_type"])
 }
 
+func TestExtendLeavesTheAspectRatioToTheSource(t *testing.T) {
+	req := baseRequest()
+	req.SourceVideo = "gs://bucket/prev.mp4"
+	body, err := req.build()
+	require.NoError(t, err)
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(raw, &got))
+	format := got["response_format"].(map[string]any)
+	assert.NotContains(t, format, "aspect_ratio", "the API refuses an aspect ratio on extend")
+	assert.Equal(t, "extend", got["generation_config"].(map[string]any)["video_config"].(map[string]any)["task"])
+
+	req.AspectRatio = ""
+	_, err = req.build()
+	require.NoError(t, err, "an extend request needs no aspect ratio")
+}
+
 func TestResolvedTaskFollowsTheInputs(t *testing.T) {
 	req := baseRequest()
 	assert.Equal(t, TaskTextToVideo, req.ResolvedTask())
@@ -179,6 +198,7 @@ func TestRequestValidation(t *testing.T) {
 		"no prompt":         func(r *Request) { r.Prompt = " " },
 		"no duration":       func(r *Request) { r.DurationSeconds = 0 },
 		"square":            func(r *Request) { r.AspectRatio = "1:1" },
+		"no aspect ratio":   func(r *Request) { r.AspectRatio = "" },
 		"bad resolution":    func(r *Request) { r.Resolution = "480p" },
 		"https output":      func(r *Request) { r.OutputURI = "https://example.com/" },
 		"extend no source":  func(r *Request) { r.Task = TaskExtend },

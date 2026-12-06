@@ -50,7 +50,8 @@ type Request struct {
 	Prompt string
 	// DurationSeconds is the length to ask for. Required.
 	DurationSeconds int
-	// AspectRatio is required.
+	// AspectRatio is required, except for TaskExtend: the continuation keeps the source video's
+	// shape, and the API refuses an aspect ratio on extend.
 	AspectRatio AspectRatio
 	// Resolution is optional; the model's default (720p) applies when empty.
 	Resolution Resolution
@@ -101,6 +102,10 @@ func (r Request) validate() error {
 	}
 	switch r.AspectRatio {
 	case Landscape, Portrait:
+	case "":
+		if r.ResolvedTask() != TaskExtend {
+			return fmt.Errorf("%w: AspectRatio is empty", ErrInvalidRequest)
+		}
 	default:
 		return fmt.Errorf("%w: AspectRatio %q is not 16:9 or 9:16", ErrInvalidRequest, r.AspectRatio)
 	}
@@ -160,10 +165,14 @@ func (r Request) build() (ia.CreateModelInteraction, error) {
 	input := ia.NewInteractionsInput(contents)
 
 	format := ia.VideoResponseFormat{
-		AspectRatio: new(ia.VideoResponseFormatAspectRatio(r.AspectRatio)),
-		Delivery:    new(ia.VideoResponseFormatDeliveryURI),
-		Duration:    new(fmt.Sprintf("%ds", r.DurationSeconds)),
-		GcsURI:      new(r.OutputURI),
+		Delivery: new(ia.VideoResponseFormatDeliveryURI),
+		Duration: new(fmt.Sprintf("%ds", r.DurationSeconds)),
+		GcsURI:   new(r.OutputURI),
+	}
+	// The API refuses an aspect ratio on extend ("Aspect ratio cannot be set in response format
+	// for extend task", 2026-12-06): the continuation keeps the source's shape.
+	if r.ResolvedTask() != TaskExtend {
+		format.AspectRatio = new(ia.VideoResponseFormatAspectRatio(r.AspectRatio))
 	}
 	if r.Resolution != "" {
 		format.Resolution = new(ia.Resolution(r.Resolution))

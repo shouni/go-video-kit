@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A Go library that generates video with Gemini Omni on Vertex AI, as a plan of short cuts run in order. `README.md` says what it takes on and what it does not; this file says why the boundaries are where they are. Status: in development (v0.x). **The request shape has not been checked against the live API yet** — the points still unverified are listed under "Unverified" below; update them after the first live run.
+A Go library that generates video with Gemini Omni on Vertex AI, as a plan of short cuts run in order. `README.md` says what it takes on and what it does not; this file says why the boundaries are where they are. Status: in development (v0.x). The request shape was checked against the live API on 2026-12-06 (one text_to_video and one extend, 720p, 5 s each); what that run showed is under "Observed on the live API".
 
 ## Commands
 
@@ -32,13 +32,15 @@ Three packages, one-way: `cut` ← `omni` ← `runner`. `cut` depends on nothing
 - **Keyframes are not generated here.** A cut takes a `StartImage` (`gs://`) made elsewhere; still-image generation belongs to the image libraries.
 - **No Veo-era constraints.** The fixed durations and chain caps of the earlier Veo orchestrator do not apply to Omni and were not carried over. Duration validation is "positive" until the live API's limits are known.
 
-## Unverified (check on the first live run, then move into the sections above)
+## Observed on the live API (2026-12-06, `gemini-omni-1.2-flash`, location `global`)
 
-- The accepted `duration` values and format (sent as `"<n>s"`).
-- Whether output carries audio and whether it can be turned off.
-- Whether `extend` and `image_to_video` take the inputs as `Request.build` lays them out (prompt, start image, references, source video).
-- Whether `gcs_uri` is a prefix or an object name, and the MIME type returned.
-- Typical generation time, to set `PollInterval` and a caller's timeout.
+- **`gcs_uri` is a prefix.** The model names the object (`<prefix><number>.mp4`) and reports it in `output_video.uri`, so a caller must take the URI from `Result`, never build it.
+- **Output is H.264 1280×720 at 24 fps with an AAC stereo track** (48 kHz, ambient sound around -38 dB mean). There is no switch for the audio; a caller that lays its own music under the cuts strips it.
+- **`duration: "5s"` is accepted** and the video ran 5.03 s. Other values are untried.
+- **Extend refuses an aspect ratio** (`invalid_request: Aspect ratio cannot be set in response format for extend task`), so `Request.build` leaves it out for `TaskExtend`; resolution and duration were accepted.
+- **Extend returns the whole video**: a 5 s source extended by 5 s came back as 10.03 s, the first half the source re-encoded (SSIM 0.97 mid-way, 0.90 at the seam against the original). An extend cut therefore replaces the previous cut in an edit; concatenating the two would play the first part twice.
+- **Time**: text_to_video 5 s took 2 min 10 s, extend 5 s took 1 min. `DefaultPollInterval` (10 s) is fine at that scale.
+- Still untried: `image_to_video`, `reference_to_video`, durations other than 5 s, 9:16, resolutions other than 720p.
 
 ## Conventions
 

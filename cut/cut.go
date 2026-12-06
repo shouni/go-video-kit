@@ -21,7 +21,9 @@ const (
 	ChainNone Chain = ""
 	// ChainLastFrame starts the cut from the last frame of the previous cut.
 	ChainLastFrame Chain = "last_frame"
-	// ChainExtend asks the model to continue the previous cut's video.
+	// ChainExtend asks the model to continue the previous cut's video. The result is the whole
+	// video, the previous cut's footage (re-encoded) followed by the continuation, so it replaces
+	// the previous cut in an edit rather than following it.
 	ChainExtend Chain = "extend"
 )
 
