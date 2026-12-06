@@ -32,15 +32,39 @@
 
 ---
 
+## 📦 パッケージ構成 (Package Structure)
+
+* `cut` - 計画です。カットの一覧、前のカットとのつなぎ方、検証を持ちます。
+* `omni` - Vertex AI での 1 カットの生成です。バックグラウンドで開始し、終わるまで状態を確かめ、
+  モデルが呼び出し側の `gs://` に直接書き込みます（動画のバイトはプロセスを通りません）。
+* `runner` - 計画を順に実行し、つなぎを解決して、カットが終わるたびに知らせます。
+
+---
+
 ## 🚦 使い方 (Usage)
 
-まだリリースしていません。Omni クライアントができた時点で、最初の呼び出し例をここに書きます。
+```go
+client, err := omni.New(ctx, omni.Config{ProjectID: "my-project", Location: "global"})
+r, err := runner.New(client, runner.Settings{
+    Model:       "gemini-omni-1.2-flash",
+    AspectRatio: omni.Landscape,
+    OutputURI:   func(c cut.Cut) string { return "gs://my-bucket/jobs/job-1/" + c.ID + "/" },
+})
+plan, err = r.Run(ctx, plan, func(ctx context.Context, cuts []cut.Cut, i int) error {
+    return save(ctx, cuts) // VideoURI のあるカットは、次の実行で飛ばされます
+})
+```
+
+* **タイムアウトしても生成は取り消されません。** `ctx` が終わると `Generate` は待つのをやめますが、
+  モデル側では生成が終わり、課金されることがあります。タイムアウトで再試行せず、`ctx` を長めに取ってください。
+* **`cut.ChainLastFrame` には `runner.FrameExtractor` が必要です。** 動画の読み込みとコマの書き出しは
+  保存の仕事なので、実装は呼び出し側のものです。設定がなければ、`Run` は何も課金する前にその計画を拒否します。
 
 ---
 
 ## 🤝 依存関係 (Dependencies)
 
-- [genai-kit](https://github.com/shouni/genai-kit) - Omni の呼び出しが通る Vertex AI クライアント
+- [google.golang.org/genai](https://pkg.go.dev/google.golang.org/genai) - Google の公式 SDK（Vertex AI の Interactions API）
 
 ---
 

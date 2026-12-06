@@ -32,15 +32,40 @@ It does not take on:
 
 ---
 
+## 📦 Package Structure
+
+* `cut` - the plan: a list of cuts, how each one chains to the previous, and validation.
+* `omni` - one cut on Vertex AI: started in the background, polled until it ends, written by the
+  model straight to the caller's `gs://` prefix (no video bytes pass through the process).
+* `runner` - runs a plan in order, resolving chains, and reports each finished cut.
+
+---
+
 ## 🚦 Usage
 
-Not released yet. The first call goes here when the Omni client lands.
+```go
+client, err := omni.New(ctx, omni.Config{ProjectID: "my-project", Location: "global"})
+r, err := runner.New(client, runner.Settings{
+    Model:       "gemini-omni-1.2-flash",
+    AspectRatio: omni.Landscape,
+    OutputURI:   func(c cut.Cut) string { return "gs://my-bucket/jobs/job-1/" + c.ID + "/" },
+})
+plan, err = r.Run(ctx, plan, func(ctx context.Context, cuts []cut.Cut, i int) error {
+    return save(ctx, cuts) // a cut with a VideoURI is skipped on the next run
+})
+```
+
+* **A timeout does not cancel the generation.** When `ctx` ends, `Generate` stops waiting, but the
+  model may still finish and bill the cut. Bound `ctx` generously instead of retrying on a timeout.
+* **`cut.ChainLastFrame` needs a `runner.FrameExtractor`.** Reading the video and writing the frame
+  are storage work, so the implementation is the caller's; `Run` refuses such a plan before
+  billing anything if none is set.
 
 ---
 
 ## 🤝 Dependencies
 
-- [genai-kit](https://github.com/shouni/genai-kit) - the Vertex AI client the Omni calls go through
+- [google.golang.org/genai](https://pkg.go.dev/google.golang.org/genai) - Google's official SDK (the Interactions API on Vertex AI)
 
 ---
 
