@@ -42,7 +42,7 @@ func settings() Settings {
 
 func plan() []cut.Cut {
 	return []cut.Cut{
-		{ID: "c1", Prompt: "one", DurationSeconds: 5, References: []string{"gs://bucket/akari.png"}},
+		{ID: "c1", Prompt: "one", DurationSeconds: 5, References: []string{"gs://bucket/character.png"}},
 		{ID: "c2", Prompt: "two", DurationSeconds: 5, Chain: cut.ChainLastFrame},
 		{ID: "c3", Prompt: "three", DurationSeconds: 4, Chain: cut.ChainExtend},
 	}
@@ -64,7 +64,7 @@ func TestRunChainsEachCutToTheOneBefore(t *testing.T) {
 	require.Len(t, gen.requests, 3)
 
 	assert.Equal(t, omni.TaskAuto, gen.requests[0].Task)
-	assert.Equal(t, []string{"gs://bucket/akari.png"}, gen.requests[0].References)
+	assert.Equal(t, []string{"gs://bucket/character.png"}, gen.requests[0].References)
 
 	assert.Equal(t, []string{"gs://bucket/jobs/j1/c1/video.mp4"}, frames.calls)
 	assert.Equal(t, "gs://bucket/jobs/j1/c1/video.mp4.last.png", gen.requests[1].StartImage)
