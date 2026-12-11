@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/stretchr/testify v1.12.1
-	google.golang.org/genai v1.80.0
+	google.golang.org/genai v1.81.0
 )
 
 require (
