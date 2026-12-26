@@ -9,10 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"google.golang.org/genai"
+	"google.golang.org/genai/interactions/models/apierrors"
 	ia "google.golang.org/genai/interactions/models/interactions"
 	"google.golang.org/genai/interactions/models/operations"
 	"google.golang.org/genai/interactions/retry"
@@ -46,9 +48,10 @@ type Config struct {
 	Location string
 	// PollInterval is the wait between status checks. Zero means DefaultPollInterval.
 	PollInterval time.Duration
-	// MaxRetries is the number of resends of one HTTP call on a retryable failure.
-	// Zero means DefaultMaxRetries. A retry never starts a second generation: Create is not retried
-	// after the server accepted it, because a retry happens only on a failed call.
+	// MaxRetries is the number of resends of one HTTP call. Zero means DefaultMaxRetries.
+	// A status check is resent on any transient failure. The call that starts a generation is
+	// resent only when it was refused for rate (429): after any other failure, a timeout or a 5xx
+	// included, the generation may have started, and a resend could bill a second one.
 	MaxRetries uint
 	// DisableRetry turns retries off.
 	DisableRetry bool
@@ -69,23 +72,34 @@ func (c Config) validate() error {
 	return nil
 }
 
-func (c Config) retryConfig() *retry.Config {
-	if c.DisableRetry {
-		return &retry.Config{Strategy: "none"}
+// withDefaults returns c with the zero retry and polling fields filled in.
+func (c Config) withDefaults() Config {
+	switch {
+	case c.DisableRetry:
+		c.MaxRetries = 0
+	case c.MaxRetries == 0:
+		c.MaxRetries = DefaultMaxRetries
 	}
-	maxRetries := c.MaxRetries
-	if maxRetries == 0 {
-		maxRetries = DefaultMaxRetries
+	c.PollInterval = orDefault(c.PollInterval, DefaultPollInterval)
+	c.InitialDelay = orDefault(c.InitialDelay, DefaultInitialDelay)
+	c.MaxDelay = orDefault(c.MaxDelay, DefaultMaxDelay)
+	return c
+}
+
+// pollRetries is the SDK's retry policy for a status check.
+func (c Config) pollRetries() retry.Config {
+	if c.MaxRetries == 0 {
+		return retry.Config{Strategy: "none"}
 	}
-	return &retry.Config{
+	return retry.Config{
 		Strategy: "attempt-count-backoff",
 		Backoff: &retry.BackoffStrategy{
-			InitialInterval: int(orDefault(c.InitialDelay, DefaultInitialDelay).Milliseconds()),
-			MaxInterval:     int(orDefault(c.MaxDelay, DefaultMaxDelay).Milliseconds()),
+			InitialInterval: int(c.InitialDelay.Milliseconds()),
+			MaxInterval:     int(c.MaxDelay.Milliseconds()),
 			Exponent:        2,
 		},
 		RetryConnectionErrors: true,
-		MaxRetries:            new(int(maxRetries)),
+		MaxRetries:            new(int(c.MaxRetries)),
 	}
 }
 
@@ -104,10 +118,8 @@ type interactionsAPI interface {
 
 // Client generates cuts. It is safe for concurrent use.
 type Client struct {
-	api          interactionsAPI
-	retries      *retry.Config
-	pollInterval time.Duration
-	sleep        func(context.Context, time.Duration) error
+	api interactionsAPI
+	cfg Config // with its defaults filled in
 }
 
 // New creates a Client on Vertex AI.
@@ -127,15 +139,10 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 }
 
 func newClient(api interactionsAPI, cfg Config) *Client {
-	return &Client{
-		api:          api,
-		retries:      cfg.retryConfig(),
-		pollInterval: orDefault(cfg.PollInterval, DefaultPollInterval),
-		sleep:        sleepContext,
-	}
+	return &Client{api: api, cfg: cfg.withDefaults()}
 }
 
-func sleepContext(ctx context.Context, d time.Duration) error {
+func sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -165,9 +172,7 @@ func (c *Client) Generate(ctx context.Context, req Request) (*Result, error) {
 		return nil, err
 	}
 
-	resp, err := c.api.Create(ctx, operations.CreateInteractionRequest{
-		Body: operations.NewCreateInteractionRequestBody(body),
-	}, c.callOptions()...)
+	resp, err := c.start(ctx, body)
 	if err != nil {
 		return nil, fmt.Errorf("omni: model %s: start failed: %w", req.Model, err)
 	}
@@ -181,10 +186,11 @@ func (c *Client) Generate(ctx context.Context, req Request) (*Result, error) {
 		if id == "" {
 			return nil, fmt.Errorf("%w: interaction in %s has no ID to poll", ErrNotCompleted, it.Status)
 		}
-		if err := c.sleep(ctx, c.pollInterval); err != nil {
+		if err := sleep(ctx, c.cfg.PollInterval); err != nil {
 			return nil, fmt.Errorf("omni: waiting for interaction %s: %w", id, err)
 		}
-		got, err := c.api.Get(ctx, operations.GetInteractionByIDRequest{ID: id}, c.callOptions()...)
+		got, err := c.api.Get(ctx, operations.GetInteractionByIDRequest{ID: id},
+			operations.WithRetries(c.cfg.pollRetries()))
 		if err != nil {
 			return nil, fmt.Errorf("omni: polling interaction %s: %w", id, err)
 		}
@@ -196,11 +202,36 @@ func (c *Client) Generate(ctx context.Context, req Request) (*Result, error) {
 	return resultFrom(it)
 }
 
-func (c *Client) callOptions() []operations.Option {
-	if c.retries == nil {
-		return nil
+// start sends the generation, resending it only on a 429 (see Config.MaxRetries). The SDK's own
+// retries are turned off because they also resend on timeouts and 5xx.
+func (c *Client) start(ctx context.Context, body ia.CreateModelInteraction) (*operations.CreateInteractionResponse, error) {
+	req := operations.CreateInteractionRequest{Body: operations.NewCreateInteractionRequestBody(body)}
+	delay := min(c.cfg.InitialDelay, c.cfg.MaxDelay)
+	for attempt := uint(0); ; attempt++ {
+		resp, err := c.api.Create(ctx, req, operations.WithRetries(retry.Config{Strategy: "none"}))
+		if err == nil || attempt >= c.cfg.MaxRetries || !rateLimited(err) {
+			return resp, err
+		}
+		if sleepErr := sleep(ctx, delay); sleepErr != nil {
+			return nil, fmt.Errorf("%w (last failure: %w)", sleepErr, err)
+		}
+		delay = min(delay*2, c.cfg.MaxDelay)
 	}
-	return []operations.Option{operations.WithRetries(*c.retries)}
+}
+
+// rateLimited reports whether the API refused the call with 429. The SDK returns a different error
+// type depending on whether the body was the JSON it expected.
+func rateLimited(err error) bool {
+	if e, ok := errors.AsType[*apierrors.CreateInteractionClientError](err); ok {
+		return e.HTTPMeta.Response != nil && e.HTTPMeta.Response.StatusCode == http.StatusTooManyRequests
+	}
+	if e, ok := errors.AsType[*apierrors.ResponseValidationError](err); ok {
+		return e.StatusCode == http.StatusTooManyRequests
+	}
+	if e, ok := errors.AsType[*apierrors.APIError](err); ok {
+		return e.StatusCode == http.StatusTooManyRequests
+	}
+	return false
 }
 
 // inProgress reports whether the interaction has not ended yet.

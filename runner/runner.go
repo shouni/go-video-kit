@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/shouni/go-video-kit/cut"
 	"github.com/shouni/go-video-kit/omni"
@@ -20,6 +21,9 @@ var (
 	ErrNoFrameExtractor = errors.New("runner: a cut chains by last frame but no FrameExtractor is set")
 	// ErrChainBroken is returned when a cut chains to a previous cut that has no video.
 	ErrChainBroken = errors.New("runner: the previous cut has no video to chain from")
+	// ErrInvalidOutput is returned when Settings.OutputURI gives a cut something other than a
+	// gs:// prefix.
+	ErrInvalidOutput = errors.New("runner: the output is not a gs:// URI")
 )
 
 // Generator generates one cut. *omni.Client satisfies it.
@@ -46,7 +50,8 @@ type Settings struct {
 	AspectRatio omni.AspectRatio
 	// Resolution is optional.
 	Resolution omni.Resolution
-	// OutputURI returns the gs:// prefix for one cut's video. Required.
+	// OutputURI returns the gs:// prefix for one cut's video. Required. Run calls it for every
+	// cut to generate before it starts the first one.
 	OutputURI func(c cut.Cut) string
 	// Seed is passed to every cut when set.
 	Seed *int
@@ -74,6 +79,8 @@ func New(generator Generator, settings Settings, opts ...Option) (*Runner, error
 		return nil, errors.New("runner: generator is nil")
 	case settings.Model == "":
 		return nil, errors.New("runner: Settings.Model is empty")
+	case settings.AspectRatio == "":
+		return nil, errors.New("runner: Settings.AspectRatio is empty")
 	case settings.OutputURI == nil:
 		return nil, errors.New("runner: Settings.OutputURI is nil")
 	}
@@ -87,21 +94,27 @@ func New(generator Generator, settings Settings, opts ...Option) (*Runner, error
 // Run generates every cut not generated yet, in order, and returns the plan with the results
 // filled in. It stops at the first failure: a later cut may chain to the failed one, and the cuts
 // already paid for are kept in the returned plan (and were already reported to observe).
-// The input slice is not modified.
+// A plan it cannot run to the end (a missing FrameExtractor, an output that is not a gs:// URI) is
+// refused before anything is billed. The input slice is not modified.
 func (r *Runner) Run(ctx context.Context, plan []cut.Cut, observe Observer) ([]cut.Cut, error) {
 	if err := cut.ValidatePlan(plan); err != nil {
 		return nil, err
 	}
-	cuts := make([]cut.Cut, len(plan))
-	copy(cuts, plan)
+	cuts := slices.Clone(plan)
 	for i := range cuts {
-		cuts[i].References = append([]string(nil), plan[i].References...)
+		cuts[i].References = slices.Clone(cuts[i].References)
 	}
-	if r.frames == nil {
-		for i, c := range cuts {
-			if !c.Generated() && c.Chain == cut.ChainLastFrame {
-				return cuts, fmt.Errorf("cut %s (#%d): %w", c.ID, i, ErrNoFrameExtractor)
-			}
+	outputs := make([]string, len(cuts))
+	for i, c := range cuts {
+		if c.Generated() {
+			continue
+		}
+		if c.Chain == cut.ChainLastFrame && r.frames == nil {
+			return cuts, cutError(c, i, ErrNoFrameExtractor)
+		}
+		outputs[i] = r.settings.OutputURI(c)
+		if !cut.IsGCSURI(outputs[i]) {
+			return cuts, cutError(c, i, fmt.Errorf("%w: %q", ErrInvalidOutput, outputs[i]))
 		}
 	}
 
@@ -109,27 +122,39 @@ func (r *Runner) Run(ctx context.Context, plan []cut.Cut, observe Observer) ([]c
 		if cuts[i].Generated() {
 			continue
 		}
-		req, err := r.request(ctx, cuts, i)
-		if err != nil {
-			return cuts, fmt.Errorf("cut %s (#%d): %w", cuts[i].ID, i, err)
+		if err := r.generate(ctx, cuts, i, outputs[i]); err != nil {
+			return cuts, cutError(cuts[i], i, err)
 		}
-		res, err := r.generator.Generate(ctx, req)
-		if err != nil {
-			return cuts, fmt.Errorf("cut %s (#%d): %w", cuts[i].ID, i, err)
-		}
-		cuts[i].VideoURI = res.VideoURI
-		cuts[i].InteractionID = res.InteractionID
 		if observe != nil {
 			if err := observe(ctx, cuts, i); err != nil {
-				return cuts, fmt.Errorf("cut %s (#%d): observer: %w", cuts[i].ID, i, err)
+				return cuts, cutError(cuts[i], i, fmt.Errorf("observer: %w", err))
 			}
 		}
 	}
 	return cuts, nil
 }
 
+func cutError(c cut.Cut, i int, err error) error {
+	return fmt.Errorf("cut %s (#%d): %w", c.ID, i, err)
+}
+
+// generate generates cuts[i] and fills in its result.
+func (r *Runner) generate(ctx context.Context, cuts []cut.Cut, i int, output string) error {
+	req, err := r.request(ctx, cuts, i, output)
+	if err != nil {
+		return err
+	}
+	res, err := r.generator.Generate(ctx, req)
+	if err != nil {
+		return err
+	}
+	cuts[i].VideoURI = res.VideoURI
+	cuts[i].InteractionID = res.InteractionID
+	return nil
+}
+
 // request builds the generation request for cuts[i], resolving its chain.
-func (r *Runner) request(ctx context.Context, cuts []cut.Cut, i int) (omni.Request, error) {
+func (r *Runner) request(ctx context.Context, cuts []cut.Cut, i int, output string) (omni.Request, error) {
 	c := cuts[i]
 	req := omni.Request{
 		Model:           r.settings.Model,
@@ -140,7 +165,7 @@ func (r *Runner) request(ctx context.Context, cuts []cut.Cut, i int) (omni.Reque
 		StartImage:      c.StartImage,
 		References:      c.References,
 		Seed:            r.settings.Seed,
-		OutputURI:       r.settings.OutputURI(c),
+		OutputURI:       output,
 	}
 	if c.Chain == cut.ChainNone {
 		return req, nil
