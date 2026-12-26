@@ -29,8 +29,7 @@ const (
 	Resolution4K    Resolution = "4k"
 )
 
-// Task is the kind of generation. The zero value lets Request pick it from the inputs
-// (see Request.Task).
+// Task is the kind of generation. The zero value picks it from the inputs (see Request.Task).
 type Task string
 
 // The generation kinds a cut can be sent as.
@@ -50,8 +49,8 @@ type Request struct {
 	Prompt string
 	// DurationSeconds is the length to ask for. Required.
 	DurationSeconds int
-	// AspectRatio is required, except for TaskExtend: the continuation keeps the source video's
-	// shape, and the API refuses an aspect ratio on extend.
+	// AspectRatio is required, except for TaskExtend, where it is not sent: the continuation keeps
+	// the source video's shape.
 	AspectRatio AspectRatio
 	// Resolution is optional; the model's default (720p) applies when empty.
 	Resolution Resolution
@@ -169,8 +168,7 @@ func (r Request) build() (ia.CreateModelInteraction, error) {
 		Duration: new(fmt.Sprintf("%ds", r.DurationSeconds)),
 		GcsURI:   new(r.OutputURI),
 	}
-	// The API refuses an aspect ratio on extend ("Aspect ratio cannot be set in response format
-	// for extend task", 2026-12-06): the continuation keeps the source's shape.
+	// The API refuses it on extend: "Aspect ratio cannot be set in response format for extend task".
 	if r.ResolvedTask() != TaskExtend {
 		format.AspectRatio = new(ia.VideoResponseFormatAspectRatio(r.AspectRatio))
 	}

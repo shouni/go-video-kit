@@ -125,6 +125,24 @@ func TestRunRefusesLastFrameChainsWithoutAnExtractorBeforeBilling(t *testing.T) 
 	assert.Empty(t, gen.requests)
 }
 
+func TestRunRefusesABadOutputBeforeBilling(t *testing.T) {
+	gen := &fakeGenerator{}
+	s := settings()
+	s.OutputURI = func(c cut.Cut) string {
+		if c.ID == "c3" {
+			return "https://example.com/"
+		}
+		return "gs://bucket/" + c.ID + "/"
+	}
+	r, err := New(gen, s, WithFrameExtractor(&fakeFrames{}))
+	require.NoError(t, err)
+
+	_, err = r.Run(context.Background(), plan(), nil)
+	require.ErrorIs(t, err, ErrInvalidOutput)
+	assert.Contains(t, err.Error(), "cut c3")
+	assert.Empty(t, gen.requests, "the cuts before the bad one are not billed")
+}
+
 func TestRunDoesNotModifyTheInput(t *testing.T) {
 	r, err := New(&fakeGenerator{}, settings(), WithFrameExtractor(&fakeFrames{}))
 	require.NoError(t, err)
@@ -142,17 +160,20 @@ func TestRunRejectsAnInvalidPlan(t *testing.T) {
 	require.ErrorIs(t, err, cut.ErrInvalid)
 }
 
-func TestNewRequiresModelAndOutput(t *testing.T) {
-	s := settings()
-	s.Model = ""
-	_, err := New(&fakeGenerator{}, s)
-	require.Error(t, err)
-
-	s = settings()
-	s.OutputURI = nil
-	_, err = New(&fakeGenerator{}, s)
-	require.Error(t, err)
-
-	_, err = New(nil, settings())
+func TestNewRequiresItsSettings(t *testing.T) {
+	tests := map[string]func(*Settings){
+		"no model":        func(s *Settings) { s.Model = "" },
+		"no aspect ratio": func(s *Settings) { s.AspectRatio = "" },
+		"no output":       func(s *Settings) { s.OutputURI = nil },
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := settings()
+			mutate(&s)
+			_, err := New(&fakeGenerator{}, s)
+			require.Error(t, err)
+		})
+	}
+	_, err := New(nil, settings())
 	require.Error(t, err)
 }
