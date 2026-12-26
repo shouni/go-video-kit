@@ -19,7 +19,8 @@ type Chain string
 const (
 	// ChainNone generates the cut on its own (the zero value).
 	ChainNone Chain = ""
-	// ChainLastFrame starts the cut from the last frame of the previous cut.
+	// ChainLastFrame starts the cut from the last frame of the previous cut. The run needs a
+	// runner.FrameExtractor.
 	ChainLastFrame Chain = "last_frame"
 	// ChainExtend asks the model to continue the previous cut's video. The result is the whole
 	// video, the previous cut's footage (re-encoded) followed by the continuation, so it replaces
@@ -35,7 +36,7 @@ type Cut struct {
 	Prompt string `json:"prompt"`
 	// DurationSeconds is the length to ask for.
 	DurationSeconds int `json:"duration_seconds"`
-	// Chain says how the cut continues from the previous one. The first cut cannot chain.
+	// Chain is ChainNone for the first cut.
 	Chain Chain `json:"chain,omitempty"`
 	// StartImage is a gs:// image the cut starts from (a keyframe). It is ignored under
 	// ChainLastFrame, where the previous cut's last frame takes its place.
@@ -43,7 +44,7 @@ type Cut struct {
 	// References are gs:// images of characters or style the cut must keep to.
 	References []string `json:"references,omitempty"`
 
-	// VideoURI is the gs:// URI of the generated video. Set means generated.
+	// VideoURI is the gs:// URI of the generated video. Clear it to have the cut generated again.
 	VideoURI string `json:"video_uri,omitempty"`
 	// InteractionID identifies the generation on the model side, for tracing.
 	InteractionID string `json:"interaction_id,omitempty"`

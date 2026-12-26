@@ -13,23 +13,22 @@ English | [日本語](README.ja.md)
 ## 🚀 About - generates a video as a chain of short cuts on Vertex AI. It writes no prompts and stores nothing
 
 **Go Video Kit** is a Go library that generates video with Google's Gemini Omni models on
-**Vertex AI**. A video is built as a sequence of short cuts: each cut is generated from a prompt and
-optional reference images, and the next cut can start from the last frame of the previous one.
+**Vertex AI**. A video is built as a sequence of short cuts, generated one after another.
 
 It takes on:
 
-* **The Omni client** - one cut from a prompt, reference images and a duration, on Vertex AI
-  (authentication is Application Default Credentials).
-* **The cut runner** - runs a list of cuts in order and reports each result as it finishes, so a
-  failed cut can be regenerated without redoing the others.
-* **Last-frame chaining** - hands the last frame of one cut to the next as its starting image.
-* **Reference images** - characters and style references passed as `gs://` URIs.
+* **Generating one cut** from a prompt, a duration and images (a start image, or characters and style
+  as references). Authentication is Application Default Credentials.
+* **Running a list of cuts in order**, reporting each result as it finishes. A run that stopped
+  midway resumes with the cuts that have no video yet.
+* **Chaining cuts** - a cut starts from the last frame of the previous one, or extends its video.
 
 It does not take on:
 
 * **What to ask for.** Prompts, shot lists and production rules belong to the caller; the library
   carries no prompt text.
-* **Where results go.** Storage, naming and job state are the caller's.
+* **Storage.** Images and videos are `gs://` URIs that the model reads and writes itself; no video
+  bytes pass through the process. Naming, job state and extracting a last frame are the caller's.
 * **Audio and editing.** Music, mixing, subtitles and the final edit are outside its scope.
 * **Model choice.** The model ID is passed by the caller; there is no built-in default.
 
@@ -38,8 +37,7 @@ It does not take on:
 ## 📦 Package Structure
 
 * `cut` - the plan: a list of cuts, how each one chains to the previous, and validation.
-* `omni` - one cut on Vertex AI: started in the background, polled until it ends, written by the
-  model straight to the caller's `gs://` prefix (no video bytes pass through the process).
+* `omni` - one cut on Vertex AI: started in the background and polled until it ends.
 * `runner` - runs a plan in order, resolving chains, and reports each finished cut.
 
 ---
@@ -58,11 +56,8 @@ plan, err = r.Run(ctx, plan, func(ctx context.Context, cuts []cut.Cut, i int) er
 })
 ```
 
-* **A timeout does not cancel the generation.** When `ctx` ends, `Generate` stops waiting, but the
-  model may still finish and bill the cut. Bound `ctx` generously instead of retrying on a timeout.
-* **`cut.ChainLastFrame` needs a `runner.FrameExtractor`.** Reading the video and writing the frame
-  are storage work, so the implementation is the caller's; `Run` refuses such a plan before
-  billing anything if none is set.
+**A failure does not mean nothing was billed.** When `ctx` ends or the connection drops, the model may
+still finish the cut and bill it. Bound `ctx` generously, and do not retry automatically on a timeout.
 
 ---
 

@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genai"
+	"google.golang.org/genai/interactions/models/apierrors"
 	ia "google.golang.org/genai/interactions/models/interactions"
 	"google.golang.org/genai/interactions/models/operations"
 )
@@ -37,12 +42,6 @@ func (f *fakeAPI) Get(_ context.Context, _ operations.GetInteractionByIDRequest,
 	return &operations.GetInteractionByIDResponse{Interaction: it}, nil
 }
 
-func newTestClient(api interactionsAPI) *Client {
-	c := newClient(api, Config{ProjectID: "p", Location: "global"})
-	c.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-	return c
-}
-
 func baseRequest() Request {
 	return Request{
 		Model:           "gemini-omni-1.2-flash",
@@ -62,19 +61,23 @@ func completed(id, uri string) *ia.Interaction {
 }
 
 func TestGeneratePollsUntilTheVideoIsWritten(t *testing.T) {
-	api := &fakeAPI{
-		start: &ia.Interaction{ID: new("it-1"), Status: ia.InteractionStatusQueued},
-		polls: []*ia.Interaction{
-			{ID: new("it-1"), Status: ia.InteractionStatusInProgress},
-			completed("it-1", "gs://bucket/jobs/j1/c1/video.mp4"),
-		},
-	}
-	res, err := newTestClient(api).Generate(context.Background(), baseRequest())
-	require.NoError(t, err)
-	assert.Equal(t, "gs://bucket/jobs/j1/c1/video.mp4", res.VideoURI)
-	assert.Equal(t, "video/mp4", res.MIMEType)
-	assert.Equal(t, "it-1", res.InteractionID)
-	assert.Equal(t, 2, api.gets)
+	synctest.Test(t, func(t *testing.T) {
+		api := &fakeAPI{
+			start: &ia.Interaction{ID: new("it-1"), Status: ia.InteractionStatusQueued},
+			polls: []*ia.Interaction{
+				{ID: new("it-1"), Status: ia.InteractionStatusInProgress},
+				completed("it-1", "gs://bucket/jobs/j1/c1/video.mp4"),
+			},
+		}
+		began := time.Now()
+		res, err := newClient(api, Config{}).Generate(context.Background(), baseRequest())
+		require.NoError(t, err)
+		assert.Equal(t, "gs://bucket/jobs/j1/c1/video.mp4", res.VideoURI)
+		assert.Equal(t, "video/mp4", res.MIMEType)
+		assert.Equal(t, "it-1", res.InteractionID)
+		assert.Equal(t, 2, api.gets)
+		assert.Equal(t, 2*DefaultPollInterval, time.Since(began))
+	})
 }
 
 func TestGenerateReadsTheVideoFromTheSteps(t *testing.T) {
@@ -85,7 +88,7 @@ func TestGenerateReadsTheVideoFromTheSteps(t *testing.T) {
 			ia.NewContent(ia.VideoContent{URI: new("gs://bucket/out.mp4")}),
 		}}}},
 	}
-	res, err := newTestClient(&fakeAPI{start: it}).Generate(context.Background(), baseRequest())
+	res, err := newClient(&fakeAPI{start: it}, Config{}).Generate(context.Background(), baseRequest())
 	require.NoError(t, err)
 	assert.Equal(t, "gs://bucket/out.mp4", res.VideoURI)
 }
@@ -96,14 +99,14 @@ func TestGenerateReportsAFailedGeneration(t *testing.T) {
 		Status: ia.InteractionStatusFailed,
 		Errors: []ia.Error{{Message: new("blocked by safety filter")}},
 	}
-	_, err := newTestClient(&fakeAPI{start: failed}).Generate(context.Background(), baseRequest())
+	_, err := newClient(&fakeAPI{start: failed}, Config{}).Generate(context.Background(), baseRequest())
 	require.ErrorIs(t, err, ErrNotCompleted)
 	assert.Contains(t, err.Error(), "blocked by safety filter")
 }
 
 func TestGenerateRejectsACompletedGenerationWithoutVideo(t *testing.T) {
 	it := &ia.Interaction{ID: new("it-4"), Status: ia.InteractionStatusCompleted}
-	_, err := newTestClient(&fakeAPI{start: it}).Generate(context.Background(), baseRequest())
+	_, err := newClient(&fakeAPI{start: it}, Config{}).Generate(context.Background(), baseRequest())
 	require.ErrorIs(t, err, ErrNoVideo)
 }
 
@@ -111,7 +114,7 @@ func TestGenerateStopsWaitingWhenTheContextEnds(t *testing.T) {
 	api := &fakeAPI{start: &ia.Interaction{ID: new("it-5"), Status: ia.InteractionStatusInProgress}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := newTestClient(api).Generate(ctx, baseRequest())
+	_, err := newClient(api, Config{}).Generate(ctx, baseRequest())
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, api.gets)
 }
@@ -120,7 +123,7 @@ func TestGenerateSendsNothingForAnInvalidRequest(t *testing.T) {
 	api := &fakeAPI{err: errors.New("must not be called")}
 	req := baseRequest()
 	req.OutputURI = ""
-	_, err := newTestClient(api).Generate(context.Background(), req)
+	_, err := newClient(api, Config{}).Generate(context.Background(), req)
 	require.ErrorIs(t, err, ErrInvalidRequest)
 	assert.Empty(t, api.created)
 }
@@ -225,7 +228,89 @@ func TestConfigValidation(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidConfig)
 }
 
-func TestRetryConfigCanBeTurnedOff(t *testing.T) {
-	assert.Equal(t, "none", Config{DisableRetry: true}.retryConfig().Strategy)
-	assert.Equal(t, DefaultMaxRetries, *Config{}.retryConfig().MaxRetries)
+// refusingServer answers every call with status and counts them by method.
+func refusingServer(t *testing.T, status int, body string) (*genai.Client, map[string]int) {
+	t.Helper()
+	calls := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls[r.Method]++
+		if body != "" {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
+		Backend:     genai.BackendVertexAI,
+		Project:     "p",
+		Location:    "global",
+		HTTPClient:  server.Client(),
+		HTTPOptions: genai.HTTPOptions{BaseURL: server.URL},
+	})
+	require.NoError(t, err)
+	return client, calls
+}
+
+// The start goes through the real SDK, since what must not happen is a resend inside it.
+func TestStartIsResentOnlyWhenRefusedForRate(t *testing.T) {
+	const jsonError = `{"error":{"code":"x","message":"refused"}}`
+	fast := Config{InitialDelay: time.Millisecond, MaxDelay: time.Millisecond}
+	off := fast
+	off.DisableRetry = true
+	tests := map[string]struct {
+		status int
+		body   string
+		cfg    Config
+		want   int
+	}{
+		"429 with a JSON error":      {http.StatusTooManyRequests, jsonError, fast, 1 + DefaultMaxRetries},
+		"429 with an unreadable one": {http.StatusTooManyRequests, `[]`, fast, 1 + DefaultMaxRetries},
+		"429 without a body":         {http.StatusTooManyRequests, "", fast, 1 + DefaultMaxRetries},
+		"429 with retries off":       {http.StatusTooManyRequests, jsonError, off, 1},
+		"400":                        {http.StatusBadRequest, jsonError, fast, 1},
+		"408":                        {http.StatusRequestTimeout, jsonError, fast, 1},
+		"500":                        {http.StatusInternalServerError, jsonError, fast, 1},
+		"503":                        {http.StatusServiceUnavailable, "", fast, 1},
+		"504":                        {http.StatusGatewayTimeout, "", fast, 1},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			client, calls := refusingServer(t, tt.status, tt.body)
+			_, err := newClient(client.Interactions, tt.cfg).Generate(context.Background(), baseRequest())
+			require.Error(t, err)
+			assert.Equal(t, tt.want, calls[http.MethodPost])
+		})
+	}
+}
+
+func TestStatusCheckIsResentOnServerErrors(t *testing.T) {
+	client, calls := refusingServer(t, http.StatusServiceUnavailable, "")
+	c := newClient(client.Interactions, Config{InitialDelay: time.Millisecond, MaxDelay: time.Millisecond})
+	_, err := c.api.Get(context.Background(), operations.GetInteractionByIDRequest{ID: "it-1"},
+		operations.WithRetries(c.cfg.pollRetries()))
+	require.Error(t, err)
+	assert.Equal(t, 1+DefaultMaxRetries, calls[http.MethodGet])
+}
+
+func TestStartBacksOffUpToTheMaximumDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := &apierrors.APIError{StatusCode: http.StatusTooManyRequests}
+		c := newClient(&fakeAPI{err: refused}, Config{InitialDelay: 2 * time.Second, MaxDelay: 5 * time.Second})
+		began := time.Now()
+		_, err := c.Generate(context.Background(), baseRequest())
+		require.ErrorIs(t, err, refused)
+		assert.Equal(t, (2+4+5)*time.Second, time.Since(began))
+	})
+}
+
+func TestStartStopsBackingOffWhenTheContextEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := &apierrors.APIError{StatusCode: http.StatusTooManyRequests}
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_, err := newClient(&fakeAPI{err: refused}, Config{}).Generate(ctx, baseRequest())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, refused, "the reason for the wait is kept")
+	})
 }
